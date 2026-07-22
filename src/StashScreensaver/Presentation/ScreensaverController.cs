@@ -1,0 +1,211 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Threading.Tasks;
+using System.Windows.Media;
+using StashScreensaver.Config;
+using StashScreensaver.Core;
+using StashScreensaver.Diagnostics;
+using StashScreensaver.Interop;
+
+namespace StashScreensaver.Presentation;
+
+/// <summary>
+/// Owns the per-monitor windows, the shared image pool, and the slot lifecycle. Drives up to
+/// MaxMonitors screens; each monitor gets its own layout planner and slots but draws from the
+/// one shared pool (so the same image never shows on two monitors at once).
+/// </summary>
+public class ScreensaverController
+{
+    private const int PoolLowWaterMark = 48;
+    private const long MinSplashMs = 5000;
+
+    private readonly List<MonitorWindow> _windows = new();
+    private readonly List<ImageSlot> _slots = new();
+
+    private AppConfig _config = new();
+    private StashClient? _client;
+    private ImageService? _images;
+    private ImagePool? _pool;
+    private long _startTicks;
+    private volatile bool _closing;
+
+    public void Start()
+    {
+        Log.Reset();
+        _config = ConfigStore.Load();
+        _client = new StashClient();
+        _images = new ImageService(_config.ApiKey);
+
+        var fetch = BuildFetchDelegate();
+        _pool = new ImagePool(PoolLowWaterMark, fetch);
+
+        var monitors = SelectMonitors();
+        Log.W($"Controller.Start monitors={monitors.Count} weighted={_config.WeightedCriteria.Count}");
+
+        var background = ResolveBackground();
+        foreach (var monitor in monitors)
+        {
+            var window = new MonitorWindow(monitor, background);
+            window.ExitRequested += ExitAll;
+            _windows.Add(window);
+        }
+
+        // Start the async pipeline from Loaded (inside the dispatcher) so its await
+        // continuations resume on the UI thread — creating WPF elements requires STA.
+        bool started = false;
+        _windows[0].Loaded += (_, _) =>
+        {
+            if (started) return;
+            started = true;
+            _ = RunAsync();
+        };
+
+        foreach (var window in _windows)
+            window.Show();
+    }
+
+    private Func<Task<List<ImageData>>> BuildFetchDelegate()
+    {
+        if (_config.WeightedCriteria.Count > 0)
+        {
+            var composer = new PoolComposer(_client!, _config);
+            return () => composer.ComposeAsync(_config.RetrieveCount);
+        }
+        return () => _client!.FetchImagesAsync(_config);
+    }
+
+    /// <summary>Maps the configured background color to a brush (safe fallback: black).</summary>
+    private Brush ResolveBackground()
+    {
+        Color color = _config.BgColorType switch
+        {
+            "grey" => Color.FromRgb(0x44, 0x44, 0x44),
+            "white" => Colors.White,
+            "other" => ParseHexOrBlack(_config.BgCustomHex),
+            _ => Colors.Black
+        };
+        var brush = new SolidColorBrush(color);
+        brush.Freeze();
+        return brush;
+    }
+
+    private static Color ParseHexOrBlack(string hex)
+    {
+        try
+        {
+            var converted = ColorConverter.ConvertFromString(hex.Trim());
+            return converted is Color c ? c : Colors.Black;
+        }
+        catch
+        {
+            return Colors.Black;
+        }
+    }
+
+    /// <summary>
+    /// Up to MaxMonitors screens, primary first (then left-to-right) so capping the count can
+    /// never leave the primary monitor uncovered and interactive.
+    /// </summary>
+    private List<MonitorInfo> SelectMonitors()
+    {
+        var all = Monitors.GetAll();
+        if (all.Count == 0) all.Add(Monitors.Primary());
+        var ordered = all.OrderByDescending(m => m.IsPrimary).ThenBy(m => m.X).ToList();
+        int cap = Math.Clamp(_config.MaxMonitors, 1, 4);
+        return ordered.Count <= cap ? ordered : ordered.GetRange(0, cap);
+    }
+
+    private async Task RunAsync()
+    {
+        try
+        {
+            _startTicks = Environment.TickCount64;
+            foreach (var w in _windows) w.SetStatus("Retrieving Images...");
+
+            // A transient fetch failure at startup must not be terminal — the saver may sit for
+            // hours, so keep retrying with backoff until dismissed or the server answers.
+            int attempt = 0;
+            while (!_closing)
+            {
+                bool ok = await _pool!.InitializeAsync();
+                Log.W($"Pool init ok={ok} attempt={attempt + 1}");
+                if (ok) break;
+
+                attempt++;
+                int waitSeconds = attempt switch { 1 => 5, 2 => 15, _ => 60 };
+                string reason = Truncate(_client?.LastError ?? "connection failed", 120);
+                foreach (var w in _windows)
+                    w.SetStatus($"Stash server unreachable ({reason}) — retrying in {waitSeconds}s...");
+                await Task.Delay(waitSeconds * 1000);
+                if (_closing) return;
+                foreach (var w in _windows) w.SetStatus("Retrieving Images...");
+            }
+            if (_closing) return;
+
+            foreach (var window in _windows)
+                await SetupWindowAsync(window);
+        }
+        catch (Exception ex)
+        {
+            Log.W($"RunAsync faulted: {ex}");
+            // Stop the splash spinners so a failure doesn't animate the GPU all session.
+            foreach (var w in _windows)
+                w.ShowError("Error: unexpected failure (see stash_saver.log)");
+        }
+    }
+
+    private static string Truncate(string s, int max) => s.Length <= max ? s : s[..max] + "…";
+
+    private async Task SetupWindowAsync(MonitorWindow window)
+    {
+        // The canvas must be measured before we can plan a layout against its size.
+        while (window.ImageLayer.ActualWidth <= 0 || window.ImageLayer.ActualHeight <= 0)
+            await Task.Delay(50);
+
+        int w = (int)window.ImageLayer.ActualWidth;   // DIP
+        int h = (int)window.ImageLayer.ActualHeight;  // DIP
+        var dpi = VisualTreeHelper.GetDpi(window);
+
+        double scaleVariance = Math.Clamp(_config.ScaleVariancePercent / 100.0, 0.0, 0.9);
+        double targetCoverage = _config.TargetCoveragePercent / 100.0;
+        var planner = new LayoutPlanner(scaleVariance, targetCoverage);
+
+        // Pack images at baseline size (+/- variance) until the screen reaches target coverage.
+        var planned = planner.PlanToFill(w, h,
+            () => _pool!.GetNext(),
+            img => _pool!.Release(img.Id));
+
+        Log.W($"window {w}x{h} dpi={dpi.DpiScaleX:0.00} -> {planned.Count} images");
+
+        var slots = new List<ImageSlot>();
+        for (int i = 0; i < planned.Count; i++)
+        {
+            var slot = new ImageSlot(i, window.ImageLayer, planner, _pool!, _images!, _config,
+                                     dpi.DpiScaleX, dpi.DpiScaleY, w, h);
+            slot.ApplyPlacement(planned[i].Placement);
+            slots.Add(slot);
+            _slots.Add(slot);
+        }
+
+        // Honor a minimum splash time so it never flickers past on a fast start.
+        long elapsed = Environment.TickCount64 - _startTicks;
+        if (elapsed < MinSplashMs)
+            await Task.Delay((int)(MinSplashMs - elapsed));
+
+        window.FadeOutSplash();
+
+        for (int i = 0; i < slots.Count; i++)
+            slots[i].Start(planned[i].Image);
+    }
+
+    private void ExitAll()
+    {
+        if (_closing) return;
+        _closing = true;
+
+        foreach (var s in _slots) s.Stop();
+        foreach (var wnd in _windows.ToArray())
+            wnd.Close();
+    }
+}

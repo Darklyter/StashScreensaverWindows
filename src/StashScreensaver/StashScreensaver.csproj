@@ -1,0 +1,19 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <Nullable>enable</Nullable>
+    <LangVersion>latest</LangVersion>
+    <!-- Disabled: WPF + WinForms both add global usings, which collide (Application, Point, ...). -->
+    <ImplicitUsings>disable</ImplicitUsings>
+    <RootNamespace>StashScreensaver</RootNamespace>
+    <AssemblyName>StashScreensaver</AssemblyName>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <StartupObject>StashScreensaver.Program</StartupObject>
+  </PropertyGroup>
+
+  <!-- No PackageReference entries: zero third-party dependencies. -->
+
+</Project>
