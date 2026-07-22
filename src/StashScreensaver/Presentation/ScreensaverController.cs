@@ -241,6 +241,7 @@ public class ScreensaverController
                 var synthetic = new ImageData($"marker-slot:{index}", "", 640, 360);
                 var placement = planner.Reposition(index, w, h, synthetic);
                 if (placement is null) continue;
+                planner.MarkProtected(index); // photos steer well clear of video rects
                 var vslot = new VideoSlot(index, window.ImageLayer, planner, _images!, _config,
                                           () => _scanner.VerifiedSnapshot(), w, h);
                 vslot.ApplyPlacement(placement.Value);

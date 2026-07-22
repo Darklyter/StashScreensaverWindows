@@ -150,10 +150,7 @@ public sealed class ImageSlot
         if (img.Id != _displayedId) _pool.Release(img.Id);
     }
 
-    // Monotonic z-index shared across slots (all run on the one UI thread), so the most
-    // recently refreshed image is always drawn in front of the others it overlaps.
-    private static int _zTop;
-    private void BringToFront() => Panel.SetZIndex(_border, ++_zTop);
+    private void BringToFront() => ZOrder.BringToFront(_border);
 
     private static string FormatDebug(ImageData d)
     {

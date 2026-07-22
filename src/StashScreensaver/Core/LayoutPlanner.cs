@@ -33,10 +33,13 @@ public sealed class LayoutPlanner
     private const double RepositionTiltDegrees = 12.0;
     private const double DefaultRatio = 0.66;
 
+    private const double ProtectedOverlapMultiplier = 12.0; // extra penalty vs protected (video) rects
+
     private readonly double _scaleVariance; // e.g. 0.20 => scale factor in [0.80, 1.20]
     private readonly double _targetCoverage; // fraction of the screen to fill, e.g. 0.75
     private readonly Random _rng;
     private readonly Dictionary<int, RectI> _rects = new();
+    private readonly HashSet<int> _protected = new();
 
     public LayoutPlanner(double scaleVariance, double targetCoverage = 0.75, Random? random = null)
     {
@@ -47,6 +50,12 @@ public sealed class LayoutPlanner
 
     public IReadOnlyDictionary<int, RectI> CurrentRects => _rects;
     public RectI? Current(int index) => _rects.TryGetValue(index, out var r) ? r : null;
+
+    /// <summary>
+    /// Marks a slot's rect as protected: other slots' reposition scoring treats overlap with it
+    /// far more severely (video slots use this so photos don't pile on top of them).
+    /// </summary>
+    public void MarkProtected(int index) => _protected.Add(index);
 
     /// <summary>
     /// Pulls images from <paramref name="nextImage"/> and packs them at baseline size (±variance)
@@ -123,14 +132,15 @@ public sealed class LayoutPlanner
 
             var candidate = RandomRect(w, h, screenW, screenH);
 
-            long overlapArea = 0;
+            double weightedOverlap = 0;
             foreach (var kv in _rects)
             {
                 if (kv.Key == index) continue;
-                overlapArea += RectI.IntersectArea(candidate, kv.Value);
+                long area = RectI.IntersectArea(candidate, kv.Value);
+                weightedOverlap += _protected.Contains(kv.Key) ? area * ProtectedOverlapMultiplier : area;
             }
 
-            double score = (double)w * h - overlapArea * OverlapPenalty;
+            double score = (double)w * h - weightedOverlap * OverlapPenalty;
             if (score > bestScore)
             {
                 bestScore = score;

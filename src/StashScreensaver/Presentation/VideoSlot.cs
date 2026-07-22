@@ -140,6 +140,8 @@ public sealed class VideoSlot
                     continue;
                 }
 
+                ZOrder.BringToFront(_border); // fresh video surfaces above overlapping images
+
                 if (_displayedId is not null) ReleaseMarker(_displayedId);
                 _displayedId = marker.Id;
 
