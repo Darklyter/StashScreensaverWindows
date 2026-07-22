@@ -36,6 +36,9 @@ public class MonitorWindow : Window
     /// <summary>Absolute-positioned layer that holds the image slots.</summary>
     public Canvas ImageLayer { get; } = new();
 
+    private readonly Border _hud;
+    private readonly TextBlock _hudText;
+
     public MonitorWindow(MonitorInfo physicalBounds, Brush? background = null)
     {
         _physicalBounds = physicalBounds;
@@ -79,7 +82,26 @@ public class MonitorWindow : Window
         _splash = new Grid { Background = new SolidColorBrush(Color.FromRgb(0x0A, 0x0A, 0x0A)) };
         _splash.Children.Add(panel);
 
+        // Live performance HUD (bottom-left), toggled with the metadata overlay via the D key.
+        _hudText = new TextBlock
+        {
+            Foreground = new SolidColorBrush(Color.FromRgb(0x8C, 0xE2, 0x8C)),
+            FontFamily = new FontFamily("Consolas"),
+            FontSize = 13
+        };
+        _hud = new Border
+        {
+            Background = new SolidColorBrush(Color.FromArgb(0xB0, 0, 0, 0)),
+            Padding = new Thickness(8, 4, 8, 4),
+            Margin = new Thickness(14),
+            HorizontalAlignment = HorizontalAlignment.Left,
+            VerticalAlignment = VerticalAlignment.Bottom,
+            Visibility = Visibility.Collapsed,
+            Child = _hudText
+        };
+
         _root.Children.Add(ImageLayer);
+        _root.Children.Add(_hud);
         _root.Children.Add(_splash);
         Content = _root;
 
@@ -95,6 +117,12 @@ public class MonitorWindow : Window
     }
 
     public void SetStatus(string text) => Dispatcher.Invoke(() => _status.Text = text);
+
+    /// <summary>Shows/hides the live performance HUD.</summary>
+    public void ShowHud(bool visible) => _hud.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
+
+    /// <summary>Updates the HUD readout text.</summary>
+    public void SetHud(string text) => _hudText.Text = text;
 
     /// <summary>Shows a terminal error on the splash (stops the spinner, keeps the overlay up).</summary>
     public void ShowError(string text) => Dispatcher.Invoke(() =>

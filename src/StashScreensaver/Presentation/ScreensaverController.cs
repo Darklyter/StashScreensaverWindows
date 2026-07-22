@@ -37,6 +37,7 @@ public class ScreensaverController
     private MarkerScanner? _scanner;
     private CancellationTokenSource? _scanCts;
     private DispatcherTimer? _displayChangeDebounce;
+    private readonly PerfMonitor _perf = new();
     private List<MonitorInfo> _currentMonitors = new();
     private long _startTicks;
     private bool _overlayVisible;
@@ -49,6 +50,13 @@ public class ScreensaverController
         _client = new StashClient();
         _images = new ImageService(_config.ApiKey, _config.DiskCacheSizeMB);
         _overlayVisible = _config.DebugOverlay;
+
+        // Perf sampler pushes its readout to every monitor's HUD (fires on the UI thread).
+        _perf.Updated += line =>
+        {
+            string full = $"{line}   ·   {_imageSlots.Count} img, {_videoSlots.Count} vid";
+            foreach (var w in _windows) w.SetHud(full);
+        };
 
         var fetch = BuildFetchDelegate();
         _pool = new ImagePool(PoolLowWaterMark, fetch);
@@ -172,6 +180,7 @@ public class ScreensaverController
             if (_closing) return;
 
             await SetupAllWindowsAsync(honorMinSplash: true);
+            ApplyOverlayState(); // show HUD + start perf sampler if debug overlay is on at launch
 
             // Background marker discovery (incremental across sessions) + display hotplug watch.
             if (_scanner is not null && _scanCts is not null)
@@ -269,8 +278,22 @@ public class ScreensaverController
     private void ToggleOverlay()
     {
         _overlayVisible = !_overlayVisible;
+        ApplyOverlayState();
+    }
+
+    /// <summary>Applies the current overlay/HUD visibility to all slots and windows, and starts
+    /// or stops the perf sampler. Safe to call after each (re)build of the windows.</summary>
+    private void ApplyOverlayState()
+    {
         foreach (var s in _imageSlots)
             s.SetOverlayVisible(_overlayVisible);
+        foreach (var w in _windows)
+        {
+            w.ShowHud(_overlayVisible);
+            if (!_overlayVisible) w.SetHud("");
+        }
+        if (_overlayVisible) _perf.Start();
+        else _perf.Stop();
     }
 
     private void OnDisplaySettingsChanged(object? sender, EventArgs e)
@@ -300,6 +323,7 @@ public class ScreensaverController
             TeardownWindows();
             BuildWindows(startPipeline: false);
             await SetupAllWindowsAsync(honorMinSplash: false);
+            ApplyOverlayState(); // re-apply HUD/overlay to the freshly built windows
         };
         return timer;
     }
@@ -326,6 +350,7 @@ public class ScreensaverController
 
         SystemEvents.DisplaySettingsChanged -= OnDisplaySettingsChanged;
         _displayChangeDebounce?.Stop();
+        _perf.Stop();
         _scanCts?.Cancel();
 
         foreach (var s in _imageSlots) s.Stop();

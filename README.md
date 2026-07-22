@@ -57,7 +57,7 @@ Windows on the target PC.
   network.
 - **Endless** — silent background refill keeps a fresh, non-repeating stream flowing.
 - **Debug overlay** — press **`D`** while it's running to toggle per-image metadata (name, IDs,
-  studio, performers, tags). Every *other* key exits.
+  studio, performers, tags) plus a live **CPU / FPS / memory HUD**. Every *other* key exits.
 
 ## 📋 Requirements
 
