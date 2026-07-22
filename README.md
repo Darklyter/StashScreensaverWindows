@@ -22,7 +22,17 @@ the target PC.
 - **Filtering** — orientation (portrait / landscape / both), resolution > HD, included/excluded
   tag IDs, and studio IDs with optional child-studio depth.
 - **Organic timing** — each image cycles on its own randomized timer (base delay ± variance),
-  staggered so transitions never sync up, with endless silent background refill.
+  staggered so transitions never sync up, with endless silent background refill. Each slot
+  prefetches its next image during the dwell, so swaps never wait on the network.
+- **Ken Burns drift** — optional slow zoom on each photo while displayed.
+- **Marker preview videos** — optionally mixes looping Stash scene-marker previews into the
+  collage. Only markers whose preview media was actually generated are used; a background
+  scanner discovers them (1-byte probes, progress persisted across sessions). Animated WebP
+  previews are frame-decoded locally when the Windows WebP codec is present, otherwise the
+  marker's mp4 stream is played.
+- **Debug overlay** — press **D** while running to toggle per-image Stash metadata (name, IDs,
+  studio, performers, tags); every other key exits.
+- **Display hotplug** — monitor changes mid-run rebuild the collage automatically.
 - **Configurable** — server address/port, scale variance, timing, background color, max monitors,
   and the weighted-pool rows, all via the settings dialog (with a Test Connection button and a
   Preview Full Screen button).
@@ -50,12 +60,24 @@ dotnet build -c Debug
 
 ## Install
 
-1. Right-click `dist\StashScreensaver.scr` → **Install** (or copy it to `C:\Windows\System32`).
-2. In Windows **Screen Saver Settings**, select **Stash Screensaver**.
-3. Click **Settings…** to set your server address/port and options, and use **Test Connection**
-   to confirm reachability.
+Easiest (no admin, registers it as the active screensaver for the current user):
+
+```powershell
+./install.ps1                     # publish + install + register
+./install.ps1 -TimeoutMinutes 10  # also set the idle timeout
+```
+
+Or manually: right-click `dist\StashScreensaver.scr` → **Install** (or copy it anywhere and
+point Windows at it), then pick **Stash Screensaver** in Screen Saver Settings and click
+**Settings…** to configure (use **Test Connection** to verify server + API key).
 
 You can also run it directly: `StashScreensaver.scr /c` to configure, `/s` to show.
+
+## Tests
+
+```powershell
+dotnet test        # layout invariants, pool dedup, query builder, address normalization
+```
 
 ## How it works
 

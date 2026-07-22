@@ -38,6 +38,11 @@ public class ConfigWindow : Window
     private readonly CheckBox _includeChildStudios;
     private readonly CheckBox _debugOverlay;
     private readonly CheckBox _useGalleryMetadata;
+    private readonly CheckBox _kenBurns;
+    private readonly CheckBox _enableMarkers;
+    private readonly TextBox _maxVideos;
+    private readonly TextBox _cacheSize;
+    private readonly TextBlock _cacheInfo;
     private readonly TextBox _customHex;
 
     private readonly Dictionary<string, RadioButton> _orientation = new();
@@ -267,7 +272,48 @@ public class ConfigWindow : Window
             "Backdrop color shown behind the images."));
         displayBody.Children.Add(Field("Custom hex (when 'Other')", _customHex,
             "Custom background color as a hex code (e.g. #101820). Used when Background color is 'Other'."));
+        _kenBurns = new CheckBox
+        {
+            Content = "Ken Burns drift (slow zoom while displayed)", IsChecked = _config.KenBurnsEnabled,
+            Margin = new Thickness(0, 2, 0, 0),
+            ToolTip = "Gently zooms each photo in or out (~5%) over its time on screen for a classic photo-screensaver feel."
+        };
+        displayBody.Children.Add(_kenBurns);
         content.Children.Add(display);
+
+        // ===== Marker Videos =====
+        var markers = NewCard("Marker Videos (optional)", out var markersBody);
+        _enableMarkers = new CheckBox
+        {
+            Content = "Mix in marker preview videos", IsChecked = _config.EnableMarkerVideos,
+            ToolTip = "Adds looping Stash scene-marker previews to the collage. Only markers whose preview media was actually generated are used; the app discovers them by scanning your markers in the background (progress persists across sessions)."
+        };
+        _maxVideos = new TextBox { Text = _config.MaxVideosPerMonitor.ToString() };
+        markersBody.Children.Add(_enableMarkers);
+        markersBody.Children.Add(new Border { Height = 8 });
+        markersBody.Children.Add(Pair(Field("Video slots per monitor (0–4)", _maxVideos,
+            "How many looping marker videos each monitor shows alongside the photos."), null));
+        content.Children.Add(markers);
+
+        // ===== Cache =====
+        var cache = NewCard("Image Cache", out var cacheBody);
+        _cacheSize = new TextBox { Text = _config.DiskCacheSizeMB.ToString() };
+        cacheBody.Children.Add(Pair(Field("Disk cache size (MB)", _cacheSize,
+            "Downloaded images are cached on disk so re-shown images never re-download. Oldest files are pruned past this budget at startup."), null));
+        _cacheInfo = new TextBlock { Foreground = Brushes.DimGray, FontSize = 12, Margin = new Thickness(0, 0, 0, 6) };
+        RefreshCacheInfo();
+        var clearBtn = SecondaryButton("Clear Cache Now");
+        clearBtn.HorizontalAlignment = HorizontalAlignment.Left;
+        clearBtn.ToolTip = "Deletes all cached image files immediately. They re-download as needed.";
+        clearBtn.Click += (_, _) =>
+        {
+            long removed = ImageService.ClearCache();
+            RefreshCacheInfo();
+            _cacheInfo.Text += $"  (cleared {removed / (1024 * 1024)} MB)";
+        };
+        cacheBody.Children.Add(_cacheInfo);
+        cacheBody.Children.Add(clearBtn);
+        content.Children.Add(cache);
 
         // ===== Filters =====
         var filters = NewCard("Filters", out var filtersBody);
@@ -563,6 +609,10 @@ public class ConfigWindow : Window
         _config.IncludeChildStudios = _includeChildStudios.IsChecked == true;
         _config.DebugOverlay = _debugOverlay.IsChecked == true;
         _config.UseGalleryMetadata = _useGalleryMetadata.IsChecked == true;
+        _config.KenBurnsEnabled = _kenBurns.IsChecked == true;
+        _config.EnableMarkerVideos = _enableMarkers.IsChecked == true;
+        _config.MaxVideosPerMonitor = Math.Clamp(ParseInt(_maxVideos.Text, _config.MaxVideosPerMonitor), 0, 4);
+        _config.DiskCacheSizeMB = Math.Clamp(ParseInt(_cacheSize.Text, _config.DiskCacheSizeMB), 256, 65536);
 
         _config.WeightedCriteria.Clear();
         _config.WeightedCriteria.AddRange(criteria);
@@ -579,6 +629,12 @@ public class ConfigWindow : Window
             return;
         }
         if (closeAfter) Close();
+    }
+
+    private void RefreshCacheInfo()
+    {
+        long bytes = ImageService.GetCacheSizeBytes();
+        _cacheInfo.Text = $"Current cache: {bytes / (1024 * 1024)} MB in {ImageService.CacheDir}";
     }
 
     private static string SelectedKey(Dictionary<string, RadioButton> group, string fallback)

@@ -76,16 +76,16 @@ public sealed class StashClient
     public async Task<List<ImageData>> FetchByCriterionAsync(AppConfig config, WeightedCriterion c, int count, CancellationToken ct = default)
     {
         string body = OrientationFragment(config.ImageOrientation) + "\n" + ResolutionFragment + "\n" + CriterionFragment(config, c);
-        return await RunAsync(config.GraphQlUrl, WrapQuery(count, body, config.DebugOverlay, WantsGallery(config)), config.ApiKey, ct).ConfigureAwait(false);
+        return await RunAsync(config.GraphQlUrl, WrapQuery(count, body, true, config.UseGalleryMetadata), config.ApiKey, ct).ConfigureAwait(false);
     }
 
     private async Task<List<ImageData>> FetchWithOrientationAsync(AppConfig config, string orientation, int count, CancellationToken ct)
     {
+        // Metadata is always requested (cheap on LAN) so the debug overlay can be toggled live
+        // with the D key without a restart.
         string body = OrientationFragment(orientation) + "\n" + ResolutionFragment + "\n" + BuildGalleriesFilter(config);
-        return await RunAsync(config.GraphQlUrl, WrapQuery(count, body, config.DebugOverlay, WantsGallery(config)), config.ApiKey, ct).ConfigureAwait(false);
+        return await RunAsync(config.GraphQlUrl, WrapQuery(count, body, true, config.UseGalleryMetadata), config.ApiKey, ct).ConfigureAwait(false);
     }
-
-    private static bool WantsGallery(AppConfig config) => config.DebugOverlay && config.UseGalleryMetadata;
 
     /// <summary>
     /// Connection check for the Settings "Test Connection" button. Exercises the exact URL,
@@ -279,7 +279,7 @@ public sealed class StashClient
     /// image level). The user's excluded tags are injected into every criterion query — weighting
     /// composes within the base filters, so weighted images must still honor content exclusions.
     /// </summary>
-    private static string CriterionFragment(AppConfig config, WeightedCriterion c)
+    internal static string CriterionFragment(AppConfig config, WeightedCriterion c) // internal for tests
     {
         var excluded = ParseIds(config.ExcludedTags);
         string excludedCsv = string.Join(",", excluded);

@@ -38,8 +38,12 @@ public sealed class AppConfig
 
     // --- Windows-specific ---
     public int MaxMonitors { get; set; } = 4;
-    public bool DebugOverlay { get; set; } = false;           // overlay Stash metadata on each image
-    public bool UseGalleryMetadata { get; set; } = true;      // merge each image's galleries' metadata into the overlay
+    public bool DebugOverlay { get; set; } = false;           // overlay Stash metadata on each image (D toggles live)
+    public bool UseGalleryMetadata { get; set; } = true;      // treat gallery metadata as the image's (overlay + performer weighting)
+    public bool KenBurnsEnabled { get; set; } = true;         // slow drift-zoom on displayed images
+    public int DiskCacheSizeMB { get; set; } = 2048;          // disk image cache budget
+    public bool EnableMarkerVideos { get; set; } = false;     // mix in Stash marker preview videos (only markers with generated previews)
+    public int MaxVideosPerMonitor { get; set; } = 1;         // video slots per monitor when markers are enabled
 
     public string BaseUrl => $"http://{NormalizeAddress(StashAddress)}:{StashPort}";
     public string GraphQlUrl => $"{BaseUrl}/graphql";

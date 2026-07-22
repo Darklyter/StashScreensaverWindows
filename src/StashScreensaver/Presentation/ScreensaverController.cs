@@ -1,8 +1,12 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Threading;
 using System.Threading.Tasks;
+using System.Windows;
 using System.Windows.Media;
+using System.Windows.Threading;
+using Microsoft.Win32;
 using StashScreensaver.Config;
 using StashScreensaver.Core;
 using StashScreensaver.Diagnostics;
@@ -13,7 +17,9 @@ namespace StashScreensaver.Presentation;
 /// <summary>
 /// Owns the per-monitor windows, the shared image pool, and the slot lifecycle. Drives up to
 /// MaxMonitors screens; each monitor gets its own layout planner and slots but draws from the
-/// one shared pool (so the same image never shows on two monitors at once).
+/// one shared pool (so the same image never shows on two monitors at once). Optionally mixes in
+/// marker preview videos, supports live overlay toggling (D key), and rebuilds its windows when
+/// the display topology changes mid-run.
 /// </summary>
 public class ScreensaverController
 {
@@ -21,13 +27,19 @@ public class ScreensaverController
     private const long MinSplashMs = 5000;
 
     private readonly List<MonitorWindow> _windows = new();
-    private readonly List<ImageSlot> _slots = new();
+    private readonly List<ImageSlot> _imageSlots = new();
+    private readonly List<VideoSlot> _videoSlots = new();
 
     private AppConfig _config = new();
     private StashClient? _client;
     private ImageService? _images;
     private ImagePool? _pool;
+    private MarkerScanner? _scanner;
+    private CancellationTokenSource? _scanCts;
+    private DispatcherTimer? _displayChangeDebounce;
+    private List<MonitorInfo> _currentMonitors = new();
     private long _startTicks;
+    private bool _overlayVisible;
     private volatile bool _closing;
 
     public void Start()
@@ -35,31 +47,47 @@ public class ScreensaverController
         Log.Reset();
         _config = ConfigStore.Load();
         _client = new StashClient();
-        _images = new ImageService(_config.ApiKey);
+        _images = new ImageService(_config.ApiKey, _config.DiskCacheSizeMB);
+        _overlayVisible = _config.DebugOverlay;
 
         var fetch = BuildFetchDelegate();
         _pool = new ImagePool(PoolLowWaterMark, fetch);
 
-        var monitors = SelectMonitors();
-        Log.W($"Controller.Start monitors={monitors.Count} weighted={_config.WeightedCriteria.Count}");
+        if (_config.EnableMarkerVideos)
+        {
+            _scanner = new MarkerScanner(_config, MarkerStore.Load());
+            _scanCts = new CancellationTokenSource();
+        }
+
+        BuildWindows(startPipeline: true);
+    }
+
+    private void BuildWindows(bool startPipeline)
+    {
+        _currentMonitors = SelectMonitors();
+        Log.W($"BuildWindows monitors={_currentMonitors.Count} weighted={_config.WeightedCriteria.Count} markers={_config.EnableMarkerVideos}");
 
         var background = ResolveBackground();
-        foreach (var monitor in monitors)
+        foreach (var monitor in _currentMonitors)
         {
             var window = new MonitorWindow(monitor, background);
             window.ExitRequested += ExitAll;
+            window.DebugToggleRequested += ToggleOverlay;
             _windows.Add(window);
         }
 
-        // Start the async pipeline from Loaded (inside the dispatcher) so its await
-        // continuations resume on the UI thread — creating WPF elements requires STA.
-        bool started = false;
-        _windows[0].Loaded += (_, _) =>
+        if (startPipeline)
         {
-            if (started) return;
-            started = true;
-            _ = RunAsync();
-        };
+            // Start the async pipeline from Loaded (inside the dispatcher) so its await
+            // continuations resume on the UI thread — creating WPF elements requires STA.
+            bool started = false;
+            _windows[0].Loaded += (_, _) =>
+            {
+                if (started) return;
+                started = true;
+                _ = RunAsync();
+            };
+        }
 
         foreach (var window in _windows)
             window.Show();
@@ -143,8 +171,12 @@ public class ScreensaverController
             }
             if (_closing) return;
 
-            foreach (var window in _windows)
-                await SetupWindowAsync(window);
+            await SetupAllWindowsAsync(honorMinSplash: true);
+
+            // Background marker discovery (incremental across sessions) + display hotplug watch.
+            if (_scanner is not null && _scanCts is not null)
+                _ = _scanner.ScanAsync(_scanCts.Token);
+            SystemEvents.DisplaySettingsChanged += OnDisplaySettingsChanged;
         }
         catch (Exception ex)
         {
@@ -157,11 +189,20 @@ public class ScreensaverController
 
     private static string Truncate(string s, int max) => s.Length <= max ? s : s[..max] + "…";
 
-    private async Task SetupWindowAsync(MonitorWindow window)
+    private async Task SetupAllWindowsAsync(bool honorMinSplash)
+    {
+        foreach (var window in _windows)
+            await SetupWindowAsync(window, honorMinSplash);
+    }
+
+    private async Task SetupWindowAsync(MonitorWindow window, bool honorMinSplash)
     {
         // The canvas must be measured before we can plan a layout against its size.
         while (window.ImageLayer.ActualWidth <= 0 || window.ImageLayer.ActualHeight <= 0)
+        {
+            if (_closing) return;
             await Task.Delay(50);
+        }
 
         int w = (int)window.ImageLayer.ActualWidth;   // DIP
         int h = (int)window.ImageLayer.ActualHeight;  // DIP
@@ -184,19 +225,97 @@ public class ScreensaverController
             var slot = new ImageSlot(i, window.ImageLayer, planner, _pool!, _images!, _config,
                                      dpi.DpiScaleX, dpi.DpiScaleY, w, h);
             slot.ApplyPlacement(planned[i].Placement);
+            slot.SetOverlayVisible(_overlayVisible);
             slots.Add(slot);
-            _slots.Add(slot);
+            _imageSlots.Add(slot);
+        }
+
+        // Video slots for marker previews (they idle politely until the scanner verifies some).
+        var videos = new List<VideoSlot>();
+        if (_config.EnableMarkerVideos && _scanner is not null)
+        {
+            int videoCount = Math.Clamp(_config.MaxVideosPerMonitor, 0, 4);
+            for (int k = 0; k < videoCount; k++)
+            {
+                int index = planned.Count + k; // planner indexes continue past the image slots
+                var synthetic = new ImageData($"marker-slot:{index}", "", 640, 360);
+                var placement = planner.Reposition(index, w, h, synthetic);
+                if (placement is null) continue;
+                var vslot = new VideoSlot(index, window.ImageLayer, planner, _images!, _config,
+                                          () => _scanner.VerifiedSnapshot(), w, h);
+                vslot.ApplyPlacement(placement.Value);
+                videos.Add(vslot);
+                _videoSlots.Add(vslot);
+            }
         }
 
         // Honor a minimum splash time so it never flickers past on a fast start.
-        long elapsed = Environment.TickCount64 - _startTicks;
-        if (elapsed < MinSplashMs)
-            await Task.Delay((int)(MinSplashMs - elapsed));
+        if (honorMinSplash)
+        {
+            long elapsed = Environment.TickCount64 - _startTicks;
+            if (elapsed < MinSplashMs)
+                await Task.Delay((int)(MinSplashMs - elapsed));
+        }
 
         window.FadeOutSplash();
 
         for (int i = 0; i < slots.Count; i++)
             slots[i].Start(planned[i].Image);
+        foreach (var v in videos)
+            v.Start();
+    }
+
+    private void ToggleOverlay()
+    {
+        _overlayVisible = !_overlayVisible;
+        foreach (var s in _imageSlots)
+            s.SetOverlayVisible(_overlayVisible);
+    }
+
+    private void OnDisplaySettingsChanged(object? sender, EventArgs e)
+    {
+        // May fire on a non-UI thread and fires repeatedly during a topology change — marshal
+        // to the dispatcher and debounce before rebuilding.
+        Application.Current?.Dispatcher.BeginInvoke(() =>
+        {
+            if (_closing) return;
+            _displayChangeDebounce ??= CreateDebounce();
+            _displayChangeDebounce.Stop();
+            _displayChangeDebounce.Start();
+        });
+    }
+
+    private DispatcherTimer CreateDebounce()
+    {
+        var timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(2) };
+        timer.Tick += async (_, _) =>
+        {
+            timer.Stop();
+            if (_closing) return;
+            var fresh = SelectMonitors();
+            if (fresh.SequenceEqual(_currentMonitors)) return;
+
+            Log.W($"Display topology changed: {_currentMonitors.Count} -> {fresh.Count} monitors; rebuilding");
+            TeardownWindows();
+            BuildWindows(startPipeline: false);
+            await SetupAllWindowsAsync(honorMinSplash: false);
+        };
+        return timer;
+    }
+
+    private void TeardownWindows()
+    {
+        foreach (var s in _imageSlots) s.Stop();
+        foreach (var v in _videoSlots) v.Stop();
+        _imageSlots.Clear();
+        _videoSlots.Clear();
+        foreach (var wnd in _windows.ToArray())
+        {
+            wnd.ExitRequested -= ExitAll;
+            wnd.DebugToggleRequested -= ToggleOverlay;
+            wnd.Close();
+        }
+        _windows.Clear();
     }
 
     private void ExitAll()
@@ -204,8 +323,17 @@ public class ScreensaverController
         if (_closing) return;
         _closing = true;
 
-        foreach (var s in _slots) s.Stop();
+        SystemEvents.DisplaySettingsChanged -= OnDisplaySettingsChanged;
+        _displayChangeDebounce?.Stop();
+        _scanCts?.Cancel();
+
+        foreach (var s in _imageSlots) s.Stop();
+        foreach (var v in _videoSlots) v.Stop();
         foreach (var wnd in _windows.ToArray())
             wnd.Close();
+
+        // ShutdownMode is OnExplicitShutdown (so hotplug rebuilds can close every window
+        // without ending the app) — exit must therefore be explicit.
+        Application.Current?.Shutdown();
     }
 }

@@ -25,7 +25,9 @@ public class App : Application
         _instanceMutex = new Mutex(true, @"Local\StashScreensaver.ShowMode", out bool createdNew);
         if (!createdNew) return 0;
 
-        ShutdownMode = ShutdownMode.OnLastWindowClose;
+        // Explicit shutdown: display-hotplug rebuilds close and recreate every window, which
+        // OnLastWindowClose would misread as "exit". The controller calls Shutdown() on input.
+        ShutdownMode = ShutdownMode.OnExplicitShutdown;
         _controller = new ScreensaverController();
         _controller.Start();
         return Run();

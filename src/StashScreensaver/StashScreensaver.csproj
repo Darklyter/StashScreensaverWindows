@@ -16,4 +16,8 @@
 
   <!-- No PackageReference entries: zero third-party dependencies. -->
 
+  <ItemGroup>
+    <InternalsVisibleTo Include="StashScreensaver.Tests" />
+  </ItemGroup>
+
 </Project>

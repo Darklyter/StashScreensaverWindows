@@ -7,6 +7,10 @@ Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "src", "src", "{AA4CFCE7-F4C
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "StashScreensaver", "src\StashScreensaver\StashScreensaver.csproj", "{416224DC-66F1-4FE5-9C75-5FE6CAF5B873}"
 EndProject
+Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "tests", "tests", "{7E9F520C-95F5-4DAC-A93F-AF6C062888E0}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "StashScreensaver.Tests", "tests\StashScreensaver.Tests\StashScreensaver.Tests.csproj", "{7A85939C-875E-4AEC-BDA4-1DEC618C72B5}"
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|Any CPU = Debug|Any CPU
@@ -20,8 +24,13 @@ Global
 		{416224DC-66F1-4FE5-9C75-5FE6CAF5B873}.Debug|Any CPU.Build.0 = Debug|Any CPU
 		{416224DC-66F1-4FE5-9C75-5FE6CAF5B873}.Release|Any CPU.ActiveCfg = Release|Any CPU
 		{416224DC-66F1-4FE5-9C75-5FE6CAF5B873}.Release|Any CPU.Build.0 = Release|Any CPU
+		{7A85939C-875E-4AEC-BDA4-1DEC618C72B5}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{7A85939C-875E-4AEC-BDA4-1DEC618C72B5}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{7A85939C-875E-4AEC-BDA4-1DEC618C72B5}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{7A85939C-875E-4AEC-BDA4-1DEC618C72B5}.Release|Any CPU.Build.0 = Release|Any CPU
 	EndGlobalSection
 	GlobalSection(NestedProjects) = preSolution
 		{416224DC-66F1-4FE5-9C75-5FE6CAF5B873} = {AA4CFCE7-F4CF-47C3-A39E-BD08C12A26AA}
+		{7A85939C-875E-4AEC-BDA4-1DEC618C72B5} = {7E9F520C-95F5-4DAC-A93F-AF6C062888E0}
 	EndGlobalSection
 EndGlobal

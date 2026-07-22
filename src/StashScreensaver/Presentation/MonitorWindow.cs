@@ -30,6 +30,9 @@ public class MonitorWindow : Window
     /// <summary>Raised when the user dismisses the screensaver from this window.</summary>
     public event Action? ExitRequested;
 
+    /// <summary>Raised when the user presses D (the one key that doesn't exit) to toggle the metadata overlay.</summary>
+    public event Action? DebugToggleRequested;
+
     /// <summary>Absolute-positioned layer that holds the image slots.</summary>
     public Canvas ImageLayer { get; } = new();
 
@@ -83,7 +86,12 @@ public class MonitorWindow : Window
         MouseMove += OnMouseMove;
         MouseDown  += (_, _) => RequestExit();
         MouseWheel += (_, _) => RequestExit();
-        KeyDown    += (_, _) => RequestExit();
+        KeyDown += (_, e) =>
+        {
+            // D toggles the metadata overlay live; every other key dismisses the saver.
+            if (e.Key == System.Windows.Input.Key.D) DebugToggleRequested?.Invoke();
+            else RequestExit();
+        };
     }
 
     public void SetStatus(string text) => Dispatcher.Invoke(() => _status.Text = text);

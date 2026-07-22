@@ -18,11 +18,14 @@ namespace StashScreensaver.Presentation;
 /// <summary>
 /// One image on a monitor. Runs the Android startImageCycle loop: (stagger) → load → fade in →
 /// wait (base ± variance) → fade out → reposition → repeat. Owns a Border (palette-colored, drop
-/// shadow, rotated) wrapping an Image, positioned on the monitor's Canvas layer.
+/// shadow, rotated) wrapping an Image, positioned on the monitor's Canvas layer. During each
+/// dwell the next image's bytes are prefetched so the following swap decodes locally with no
+/// network wait; an optional Ken Burns drift-zoom animates the dwell.
 /// </summary>
 public sealed class ImageSlot
 {
     private const int FadeMs = 1000;
+    private const double KenBurnsScale = 1.05;
 
     private readonly int _index;
     private readonly Canvas _layer;
@@ -36,7 +39,9 @@ public sealed class ImageSlot
     private readonly Border _border;
     private readonly WpfImage _image;
     private readonly RotateTransform _rotate = new(0);
-    private readonly TextBlock? _debugText;
+    private readonly ScaleTransform _scale = new(1, 1);
+    private readonly TextBlock _debugText;
+    private readonly Border _overlayBorder;
 
     // Each slot gets its own persistent tempo (0.6–1.5x the base delay) so slots across the
     // whole desktop cycle at different rates and never fall into lockstep.
@@ -63,42 +68,40 @@ public sealed class ImageSlot
         _image = new WpfImage { Stretch = Stretch.Fill };
         RenderOptions.SetBitmapScalingMode(_image, BitmapScalingMode.HighQuality);
 
-        // Content = image, plus (in debug mode) a metadata overlay on top of it.
-        UIElement content = _image;
-        if (_config.DebugOverlay)
+        // Metadata overlay is always built (initially hidden unless configured on) so the D key
+        // can toggle it live without a restart.
+        _debugText = new TextBlock
         {
-            _debugText = new TextBlock
-            {
-                Foreground = Brushes.White,
-                FontFamily = new FontFamily("Consolas"),
-                FontSize = 12,
-                TextWrapping = TextWrapping.Wrap,
-                VerticalAlignment = VerticalAlignment.Top,
-                LineHeight = 16
-            };
-            var grid = new Grid();
-            grid.Children.Add(_image);
-            grid.Children.Add(new Border
-            {
-                Background = new SolidColorBrush(Color.FromArgb(0xC0, 0, 0, 0)),
-                Padding = new Thickness(8),
-                // Caption band across the top only — without this the Border stretches over
-                // the entire image and dims the whole picture.
-                VerticalAlignment = VerticalAlignment.Top,
-                HorizontalAlignment = HorizontalAlignment.Stretch,
-                Child = _debugText
-            });
-            content = grid;
-        }
+            Foreground = Brushes.White,
+            FontFamily = new FontFamily("Consolas"),
+            FontSize = 12,
+            TextWrapping = TextWrapping.Wrap,
+            VerticalAlignment = VerticalAlignment.Top,
+            LineHeight = 16
+        };
+        _overlayBorder = new Border
+        {
+            Background = new SolidColorBrush(Color.FromArgb(0xC0, 0, 0, 0)),
+            Padding = new Thickness(8),
+            // Caption band across the top only — without this the Border stretches over
+            // the entire image and dims the whole picture.
+            VerticalAlignment = VerticalAlignment.Top,
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            Visibility = config.DebugOverlay ? Visibility.Visible : Visibility.Collapsed,
+            Child = _debugText
+        };
+        var grid = new Grid();
+        grid.Children.Add(_image);
+        grid.Children.Add(_overlayBorder);
 
         _border = new Border
         {
-            Child = content,
+            Child = grid,
             BorderThickness = new Thickness(3), // BORDER_SIZE_DP
             BorderBrush = Brushes.LightGray,
             Opacity = 0,
             RenderTransformOrigin = new Point(0.5, 0.5),
-            RenderTransform = _rotate,
+            RenderTransform = new TransformGroup { Children = { _scale, _rotate } },
             Effect = new DropShadowEffect
             {
                 BlurRadius = 25,
@@ -110,6 +113,10 @@ public sealed class ImageSlot
         };
         _layer.Children.Add(_border);
     }
+
+    /// <summary>Shows/hides the metadata caption (driven by the D hotkey via the controller).</summary>
+    public void SetOverlayVisible(bool visible) =>
+        _overlayBorder.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
 
     /// <summary>Positions and sizes the border for a placement (called before the first load and on each reposition).</summary>
     public void ApplyPlacement(Placement p)
@@ -166,12 +173,13 @@ public sealed class ImageSlot
 
     private async Task RunAsync(ImageData? firstImage, CancellationToken ct)
     {
+        ImageData? current = firstImage;
+        ImageData? next = null;
         try
         {
             // Random per-slot entrance (not index-based), so monitors don't cascade in sync.
             await Task.Delay(Random.Shared.Next(0, 4000), ct);
 
-            var current = firstImage;
             bool isFirst = true;
 
             while (!ct.IsCancellationRequested)
@@ -212,7 +220,7 @@ public sealed class ImageSlot
 
                 _border.BorderBrush = new SolidColorBrush(borderColor);
                 _image.Source = bmp;
-                if (_debugText is not null) _debugText.Text = FormatDebug(current);
+                _debugText.Text = FormatDebug(current);
                 BringToFront(); // a freshly-shown image sits on top of any it overlaps
 
                 if (_displayedId is not null && _displayedId != current.Id)
@@ -221,9 +229,20 @@ public sealed class ImageSlot
 
                 await FadeAsync(1, ct);
                 isFirst = false;
-
                 current = null;
-                await Task.Delay(NextDelay(), ct);
+
+                var dwell = NextDelay();
+                StartKenBurns(dwell);
+
+                // Prefetch the upcoming image's bytes during the dwell so the next swap has no
+                // network wait; if it fails, LoadAsync just falls back to a live download.
+                next = _pool.GetNext();
+                if (next is not null)
+                    _ = _images.PrefetchAsync(next.Url, ct);
+
+                await Task.Delay(dwell, ct);
+                current = next;
+                next = null;
             }
         }
         catch (OperationCanceledException) { /* normal shutdown */ }
@@ -231,7 +250,21 @@ public sealed class ImageSlot
         finally
         {
             if (_displayedId is not null) _pool.Release(_displayedId);
+            if (current is not null) ReleaseUndisplayed(current);
+            if (next is not null) ReleaseUndisplayed(next);
         }
+    }
+
+    /// <summary>Slow drift-zoom across the dwell (alternating in/out) — the classic photo-saver feel.</summary>
+    private void StartKenBurns(TimeSpan dwell)
+    {
+        if (!_config.KenBurnsEnabled) return;
+        bool zoomIn = Random.Shared.Next(2) == 0;
+        double from = zoomIn ? 1.0 : KenBurnsScale;
+        double to = zoomIn ? KenBurnsScale : 1.0;
+        var duration = new Duration(dwell + TimeSpan.FromMilliseconds(FadeMs));
+        _scale.BeginAnimation(ScaleTransform.ScaleXProperty, new DoubleAnimation(from, to, duration));
+        _scale.BeginAnimation(ScaleTransform.ScaleYProperty, new DoubleAnimation(from, to, duration));
     }
 
     private async Task FadeAsync(double to, CancellationToken ct)
