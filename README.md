@@ -4,6 +4,8 @@
   A dynamic, scattered-collage screensaver that pulls media straight from your
   self-hosted <a href="https://github.com/stashapp/stash">Stash</a> server —
   spread across up to four monitors.
+
+  Please note: this was 100% vibe coded, and made due to a bit of boredom.  I make absolutely no claims to the quality of the code.  You can download the compiled .SCR file from the Releases, or if you're scared by downloading a random screen saver binary, feel free to compile it yourself.  It's pretty easy.
 </p>
 
 <p align="center">
