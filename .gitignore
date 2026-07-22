@@ -2,3 +2,7 @@ bin/
 obj/
 dist/
 *.user
+
+# Local working documents (not part of the published project)
+StashScreensaver_Windows_SCOPE.md
+IMPLEMENTATION_PLAN.md
