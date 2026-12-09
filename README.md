@@ -89,13 +89,15 @@ Then open **Windows Screen Saver Settings → Settings…**, enter your Stash se
 
 ```powershell
 ./install.ps1 -TimeoutMinutes 10   # also set the idle timeout to 10 minutes
+./install.ps1 -SkipBuild            # reinstall the existing dist\ build without rebuilding
 ./publish.ps1                       # just build dist\StashScreensaver.scr, don't install
 ```
 
 `install.ps1` copies the build to `%LOCALAPPDATA%\StashScreensaver` and points Windows at it via
-`HKCU` — no administrator rights and no writing to `System32` required. To uninstall, clear
-**SCRNSAVE.EXE** in Screen Saver Settings (or delete the `%LOCALAPPDATA%\StashScreensaver`
-folder).
+`HKCU` — no administrator rights and no writing to `System32` required. To uninstall, set Screen
+Saver Settings to another screensaver (or None), then delete the `%LOCALAPPDATA%\StashScreensaver`
+folder (the program and its image cache) and, to remove your settings too,
+`%APPDATA%\StashScreensaver`.
 
 Prefer to place it yourself? After `./publish.ps1`, right-click the generated
 `dist\StashScreensaver.scr` → **Install**, or copy it anywhere and point Screen Saver Settings
@@ -125,11 +127,20 @@ stored as JSON in `%APPDATA%\StashScreensaver\config.json`. Every field has a ho
 | **Images** | Batch size, orientation + portrait/landscape %, scale variance, target screen coverage |
 | **Timing** | Refresh delay and its random variance |
 | **Display** | Max monitors, background color, Ken Burns drift |
-| **Filters** | Included/excluded tag IDs, included studio IDs, child studios |
+| **Filters** | Included/excluded tag IDs, included studio IDs, child studios, gallery metadata |
 | **Weighted Pool** | Any number of Tag / Performer / Studio rows with target % weights |
 | **Marker Videos** | Enable, and video slots per monitor |
 | **Image Cache** | Disk cache size, current usage, and a **Clear Cache** button |
 | **Debug** | Metadata overlay (also toggled live with `D`) |
+
+**Files on disk**
+
+| Path | Contents |
+|---|---|
+| `%APPDATA%\StashScreensaver\config.json` | Settings |
+| `%APPDATA%\StashScreensaver\markers.json` | Marker-scan progress and verified markers |
+| `%LOCALAPPDATA%\StashScreensaver\cache\` | Downloaded image cache (pruned to the size limit at startup) |
+| `%TEMP%\stash_saver.log` | Diagnostic log, reset each session |
 
 ## 🎞️ Marker Videos (optional)
 
@@ -174,6 +185,7 @@ src/StashScreensaver/
 ├─ Config/        AppConfig · ConfigStore (JSON) · WeightedCriterion
 ├─ Settings/      ConfigWindow          Preview/  static /p card
 ├─ Interop/       Win32 monitor + window helpers
+├─ Diagnostics/   Log (file logger) · PerfMonitor (CPU / FPS / memory HUD)
 └─ Program.cs / App.cs   entry point + argument routing
 tests/            MSTest unit tests
 ```
